@@ -18,3 +18,4 @@ venv/
 Thumbs.db
 *.log
 data/
+docs/media/*.mp4
