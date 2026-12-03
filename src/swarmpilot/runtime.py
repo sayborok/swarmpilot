@@ -529,12 +529,20 @@ class SwarmRuntime:
         node_id: Optional[str] = None,
         bearing_deg: Optional[float] = None,
     ) -> AcousticDetectionResult:
-        res = self.acoustic.classify_and_record(features, node_id=node_id, bearing_deg=bearing_deg)
+        res, tri_track = self.acoustic.classify_and_record(features, node_id=node_id, bearing_deg=bearing_deg)
+        if tri_track is not None:
+            self.ingest_radar_tracks([tri_track])
         if res.is_novel:
             self.engine._log_event(
                 f"AI NOVELTY: Unrecognized signature -> {res.label} (BPF {features.bpf_hz:.0f}Hz)"
             )
         return res
+
+    def delete_drone_signature(self, label: str) -> bool:
+        ok = self.acoustic.classifier.delete_profile(label)
+        if ok:
+            self.engine._log_event(f"AI: Removed custom profile '{label}'")
+        return ok
 
     def learn_drone_signature(
         self,

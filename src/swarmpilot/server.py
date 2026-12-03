@@ -257,6 +257,12 @@ def create_app(
     async def set_acoustic_autolearn(req: RadarAutoTrackRequest):
         return {"auto_learn": runtime.set_acoustic_auto_learn(req.enabled)}
 
+    @app.delete("/api/acoustic/profiles/{label}")
+    async def delete_acoustic_profile(label: str):
+        if not runtime.delete_drone_signature(label):
+            raise HTTPException(status_code=404, detail="Custom profile not found")
+        return {"deleted": label}
+
     @app.websocket("/ws/radar")
     async def ws_radar_ingest(ws: WebSocket):
         await ws.accept()

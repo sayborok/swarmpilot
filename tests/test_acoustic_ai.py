@@ -83,4 +83,5 @@ def test_acoustic_api_endpoints():
         assert res.status_code == 200
         assert res.json()["label"] == "fpv_fiber_silent"
         assert client.post("/api/acoustic/learn", json={"label": "test_custom_uav"}).status_code == 200
+        assert client.delete("/api/acoustic/profiles/test_custom_uav").status_code == 200
         assert client.post("/api/acoustic/autolearn", json={"enabled": True}).status_code == 200

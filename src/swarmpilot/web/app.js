@@ -454,6 +454,7 @@
 
   function setActiveTool(name) {
     activeTool = name;
+    if (name !== "poly") polyPoints = [];
     document.querySelectorAll(".tool-btn[data-tool]").forEach((b) => {
       b.classList.toggle("active", b.dataset.tool === name);
     });
@@ -567,25 +568,30 @@
   });
 
   let micStream = null;
+  let micAudioCtx = null;
   let micTimer = null;
   document.getElementById("btnMicLive").addEventListener("click", async () => {
     const btn = document.getElementById("btnMicLive");
     if (micStream) {
       clearInterval(micTimer);
       micStream.getTracks().forEach((t) => t.stop());
+      if (micAudioCtx) {
+        micAudioCtx.close().catch(() => {});
+        micAudioCtx = null;
+      }
       micStream = null;
       btn.textContent = "MIC LIVE";
       return;
     }
     try {
       micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const actx = new (window.AudioContext || window.webkitAudioContext)();
-      const src = actx.createMediaStreamSource(micStream);
-      const analyser = actx.createAnalyser();
+      micAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const src = micAudioCtx.createMediaStreamSource(micStream);
+      const analyser = micAudioCtx.createAnalyser();
       analyser.fftSize = 2048;
       src.connect(analyser);
       const freqData = new Uint8Array(analyser.frequencyBinCount);
-      const binHz = actx.sampleRate / analyser.fftSize;
+      const binHz = micAudioCtx.sampleRate / analyser.fftSize;
       btn.textContent = "STOP MIC";
 
       micTimer = setInterval(() => {
@@ -605,11 +611,18 @@
         const h3 = freqData[Math.min(freqData.length - 1, peakBin * 3)] / Math.max(peakVal, 1);
         let num = 0;
         let den = 1e-6;
-        for (let i = 1; i < Math.min(freqData.length, 250); i++) {
-          num += i * binHz * freqData[i];
-          den += freqData[i];
+        let logSum = 0;
+        const nBins = Math.min(freqData.length, 250);
+        for (let i = 1; i < nBins; i++) {
+          const v = Math.max(1, freqData[i]);
+          num += i * binHz * v;
+          den += v;
+          logSum += Math.log(v);
         }
         const centroid = num / den;
+        const geoMean = Math.exp(logSum / Math.max(1, nBins - 1));
+        const arithMean = den / Math.max(1, nBins - 1);
+        const flatness = Math.max(0.05, Math.min(1.0, geoMean / Math.max(arithMean, 1e-6)));
         if (peakVal > 28) {
           apiPost("/api/acoustic/classify", {
             features: {
@@ -617,7 +630,7 @@
               h2_ratio: Number(Math.min(1, h2).toFixed(2)),
               h3_ratio: Number(Math.min(1, h3).toFixed(2)),
               spectral_centroid_hz: Number(centroid.toFixed(1)),
-              spectral_flatness: 0.18,
+              spectral_flatness: Number(flatness.toFixed(2)),
               rf_band_mhz: 0.0,
               rf_bandwidth_mhz: 0.0,
             },
@@ -1389,6 +1402,8 @@
       badge.className = ac.enabled ? "tag status-taking_off" : "tag tag-off";
       badge.textContent = ac.enabled ? `${ac.nodes.length} NODES` : "OFF";
     }
+    const btnSimAc = document.getElementById("btnAcousticSim");
+    if (btnSimAc) btnSimAc.textContent = ac.enabled ? "STOP NODES" : "SIM NODES";
     const chkAL = document.getElementById("chkAutoLearn");
     if (chkAL) chkAL.checked = ac.auto_learn;
 

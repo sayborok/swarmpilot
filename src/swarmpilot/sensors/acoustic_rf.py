@@ -195,7 +195,9 @@ class DroneSignatureClassifier:
         is_novel = confidence < novelty_threshold
 
         if is_novel:
-            if auto_learn:
+            # Guard against learning broadband noise/wind or overflowing auto-learned profiles
+            auto_count = sum(1 for k in self._profiles if k.startswith("learned_uav_"))
+            if auto_learn and features.spectral_flatness < 0.38 and auto_count < 20:
                 new_label = f"learned_uav_{self._auto_counter:02d}"
                 self._auto_counter += 1
                 self.learn(new_label, features)
@@ -239,6 +241,15 @@ class DroneSignatureClassifier:
             custom=bool(p["custom"]),
         )
 
+    def delete_profile(self, label: str) -> bool:
+        """Delete a custom/learned drone signature profile (seed profiles are protected)."""
+        prof = self._profiles.get(label)
+        if prof is None or not prof.get("custom", False):
+            return False
+        del self._profiles[label]
+        self._save_profiles()
+        return True
+
     def list_profiles(self) -> List[DroneProfileSummary]:
         out: List[DroneProfileSummary] = []
         for label, p in sorted(self._profiles.items()):
@@ -275,6 +286,13 @@ def triangulate_bearings(rays: List[Tuple[float, float, float]]) -> Optional[Tup
         return None
     px = (a11 * b0 - a01 * b1) / det
     py = (-a01 * b0 + a00 * b1) / det
+
+    # Reject backward intersections (behind the majority of sensor bearing rays)
+    in_front = sum(
+        1 for x, y, ang in rays if (px - x) * math.cos(ang) + (py - y) * math.sin(ang) > -5.0
+    )
+    if in_front < max(1, len(rays) // 2 + 1):
+        return None
     return px, py
 
 
@@ -349,7 +367,7 @@ class AcousticRFFusionEngine:
         features: AcousticFeatures,
         node_id: Optional[str] = None,
         bearing_deg: Optional[float] = None,
-    ) -> AcousticDetectionResult:
+    ) -> Tuple[AcousticDetectionResult, Optional[RadarTrack]]:
         res = self.classifier.classify(features, auto_learn=self.auto_learn)
         self.latest_detection = res
         if node_id and node_id in self.nodes:
@@ -358,7 +376,26 @@ class AcousticRFFusionEngine:
             n.bearing_deg = bearing_deg
             n.last_label = res.label
             n.last_confidence = res.confidence
-        return res
+
+        # Triangulate across real wireless edge nodes if 2+ nodes have active bearings
+        tri_track: Optional[RadarTrack] = None
+        if not self._sim_intruders:
+            rays = [
+                (n.x, n.y, math.radians(n.bearing_deg))
+                for n in self.nodes.values()
+                if n.detecting and n.bearing_deg is not None
+            ]
+            est = triangulate_bearings(rays)
+            if est is not None:
+                tri_track = RadarTrack(
+                    track_id="ACOUSTIC-EDGE",
+                    source="acoustic_rf",
+                    classification=f"{res.label} ({int(res.confidence * 100)}%)",
+                    position=Vec3(x=round(est[0], 2), y=round(est[1], 2), z=25.0),
+                    velocity=Vec3(x=0.0, y=0.0, z=0.0),
+                    confidence=res.confidence,
+                )
+        return res, tri_track
 
     def step_sim(self, dt: float) -> List[RadarTrack]:
         """Step simulated acoustic+RF intruders and triangulate from wireless sensor nodes."""
