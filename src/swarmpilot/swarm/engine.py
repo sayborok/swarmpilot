@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections import deque
 import math
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from swarmpilot.models import (
+    AirframeType,
     CoverageState,
     FormationType,
     LinkType,
@@ -42,9 +44,12 @@ _NON_MISSION_STATUSES = (
     UAVStatus.FAULT,
     UAVStatus.OFFLINE,
     UAVStatus.GROUNDED,
+    UAVStatus.CHARGING,
     UAVStatus.TAKING_OFF,
     UAVStatus.LANDING,
     UAVStatus.LOW_BATTERY_RTL,
+    UAVStatus.RELAY,
+    UAVStatus.RECONNECTING,
 )
 
 
@@ -70,11 +75,59 @@ class SwarmGuidanceEngine:
     def reset_coverage(self) -> None:
         self.coverage.reset()
 
-    def set_search_zone(self, zone: SearchZone) -> None:
-        self.coverage.set_zone(zone)
+    def set_search_zone(self, zone: SearchZone, append: bool = False) -> SearchZone:
+        norm = self.coverage.set_zone(zone, append=append)
+        action = "Queued" if append else "Set"
         self._log_event(
-            f"ZONE: Search region updated ({zone.min_x:.0f}..{zone.max_x:.0f}m, {zone.min_y:.0f}..{zone.max_y:.0f}m)"
+            f"ZONE: {action} {norm.label} ({norm.min_x:.0f}..{norm.max_x:.0f}m, {norm.min_y:.0f}..{norm.max_y:.0f}m)"
         )
+        return norm
+
+    def _compute_mesh_hops(
+        self,
+        airborne: List[UAVState],
+        comm_range: float,
+    ) -> List[List[str]]:
+        """Compute mesh links and BFS multi-hop connectivity from GCS origin (0, 0)."""
+        adj: Dict[str, List[str]] = {u.id: [] for u in airborne}
+        comm_links: List[List[str]] = []
+        for i in range(len(airborne)):
+            for j in range(i + 1, len(airborne)):
+                d = airborne[i].position.distance_2d(airborne[j].position)
+                if (
+                    d <= comm_range
+                    or (airborne[i].link_type == LinkType.FIBER and airborne[j].link_type == LinkType.FIBER)
+                ):
+                    comm_links.append([airborne[i].id, airborne[j].id])
+                    adj[airborne[i].id].append(airborne[j].id)
+                    adj[airborne[j].id].append(airborne[i].id)
+
+        hops: Dict[str, int] = {}
+        q: deque[str] = deque()
+        for u in airborne:
+            if u.link_type == LinkType.FIBER:
+                hops[u.id] = 0
+                q.append(u.id)
+            elif math.hypot(u.position.x, u.position.y) <= comm_range:
+                hops[u.id] = 1
+                q.append(u.id)
+
+        while q:
+            cur = q.popleft()
+            next_hop = hops[cur] + 1
+            for nb in adj.get(cur, []):
+                if nb not in hops:
+                    hops[nb] = next_hop
+                    q.append(nb)
+
+        for u in airborne:
+            if u.id in hops:
+                u.mesh_connected = True
+                u.mesh_hops = hops[u.id]
+            else:
+                u.mesh_connected = False
+                u.mesh_hops = -1
+        return comm_links
 
     def reset_state(self) -> None:
         self._bypass_side.clear()
@@ -316,31 +369,69 @@ class SwarmGuidanceEngine:
                 u.tether_used_m = 0.0
 
             target_alt = config.base_altitude + (idx * config.altitude_step if config.altitude_layering else 0.0)
-            if u.status == UAVStatus.TAKING_OFF:
+            if u.status == UAVStatus.CHARGING:
+                if u.battery_pct >= 98.0:
+                    u.armed = True
+                    u.status = UAVStatus.TAKING_OFF
+                    self._log_event(f"REJOIN: {u.id} charged (100%) -> Auto-Takeoff")
+            elif u.status == UAVStatus.TAKING_OFF:
                 if u.position.z >= target_alt - 0.8:
                     u.status = UAVStatus.ACTIVE
             elif u.status == UAVStatus.LANDING:
                 if u.position.z <= 0.35:
-                    u.status = UAVStatus.GROUNDED
-                    u.armed = False
+                    if config.auto_rejoin and u.battery_pct <= config.battery_rtl_pct + 5.0:
+                        u.status = UAVStatus.CHARGING
+                        u.armed = False
+                    else:
+                        u.status = UAVStatus.GROUNDED
+                        u.armed = False
             elif u.status == UAVStatus.LOW_BATTERY_RTL:
-                if u.position.distance_2d(u.home) < 3.0:
+                if u.position.distance_2d(u.home) < 3.5:
                     u.status = UAVStatus.LANDING
+            elif u.status == UAVStatus.RECONNECTING:
+                if u.mesh_connected:
+                    u.status = UAVStatus.ACTIVE
             elif u.status != UAVStatus.GROUNDED:
-                # Trigger automatic low-battery RTL
+                # Reset transient relay tag each tick before re-assigning relays
+                if u.status == UAVStatus.RELAY:
+                    u.status = UAVStatus.ACTIVE
                 if u.battery_pct <= config.battery_rtl_pct:
                     u.status = UAVStatus.LOW_BATTERY_RTL
                     self._log_event(
                         f"BATTERY: {u.id} low ({u.battery_pct:.0f}%) -> Auto-RTL"
                     )
 
-        leader_id = self._elect_leader(uavs, anchor)
-        mission_active = [u for u in uavs if u.status not in _NON_MISSION_STATUSES]
+        # Compute multi-hop mesh connectivity before relay & reconnect decisions
         airborne = [
             u
             for u in uavs
-            if u.status not in (UAVStatus.FAULT, UAVStatus.OFFLINE, UAVStatus.GROUNDED)
+            if u.status not in (UAVStatus.FAULT, UAVStatus.OFFLINE, UAVStatus.GROUNDED, UAVStatus.CHARGING)
         ]
+        comm_links = self._compute_mesh_hops(airborne, config.comm_range)
+
+        if config.enforce_mesh_reconnect:
+            for u in airborne:
+                if not u.mesh_connected and u.status in (UAVStatus.ACTIVE, UAVStatus.LEADER):
+                    u.status = UAVStatus.RECONNECTING
+                    self._log_event(f"MESH: {u.id} out of range -> Pulling back to reconnect")
+
+        leader_id = self._elect_leader(uavs, anchor)
+
+        # Autonomous Relay UAV assignment (positions between GCS origin and mission centroid)
+        relay_ids: Set[str] = set()
+        desired_relays = max(0, min(3, config.relay_count))
+        if desired_relays > 0:
+            relay_pool = [
+                u for u in uavs
+                if u.status not in _NON_MISSION_STATUSES and u.id != leader_id
+            ]
+            # Prefer UAVs with relay payload, then highest sysid RF UAVs
+            relay_pool.sort(key=lambda u: (0 if u.payload_type == "relay" else 1, -u.sysid))
+            for ru in relay_pool[:desired_relays]:
+                ru.status = UAVStatus.RELAY
+                relay_ids.add(ru.id)
+
+        mission_active = [u for u in uavs if u.status not in _NON_MISSION_STATUSES]
         faulted = sum(1 for u in uavs if u.status in (UAVStatus.FAULT, UAVStatus.OFFLINE))
 
         valid_obs_ids = {o.id for o in obstacles}
@@ -365,7 +456,11 @@ class SwarmGuidanceEngine:
                     u.led_color = "#f87171"
                 elif u.status in (UAVStatus.RTL, UAVStatus.LOW_BATTERY_RTL):
                     u.led_color = "#c084fc"
-                elif u.status == UAVStatus.GROUNDED:
+                elif u.status == UAVStatus.RELAY:
+                    u.led_color = "#3fb950"
+                elif u.status == UAVStatus.RECONNECTING:
+                    u.led_color = "#d29922"
+                elif u.status in (UAVStatus.GROUNDED, UAVStatus.CHARGING):
                     u.led_color = "#64748b"
                 elif u.link_type == LinkType.FIBER:
                     u.led_color = "#22d3ee"
@@ -394,6 +489,7 @@ class SwarmGuidanceEngine:
         coverage_state = self.coverage.build_state(coverage_pct=0.0)
 
         if mission_active and config.mode == MissionMode.AREA_COVERAGE:
+            self.coverage.set_resolution(config.grid_resolution)
             slot_map, coverage_state = self.coverage.plan_targets(
                 active_uavs=mission_active,
                 obstacles=obstacles,
@@ -401,6 +497,17 @@ class SwarmGuidanceEngine:
                 altitude_layering=config.altitude_layering,
                 altitude_step=config.altitude_step,
             )
+            if coverage_state.coverage_pct >= 98.5:
+                next_z = self.coverage.advance_zone_if_ready()
+                if next_z is not None:
+                    self._log_event(f"ZONE: Completed previous zone -> Advancing to {next_z.label}")
+                    slot_map, coverage_state = self.coverage.plan_targets(
+                        active_uavs=mission_active,
+                        obstacles=obstacles,
+                        base_altitude=config.base_altitude,
+                        altitude_layering=config.altitude_layering,
+                        altitude_step=config.altitude_step,
+                    )
         elif mission_active and config.mode == MissionMode.MULTI_TARGET:
             # Partition fleet evenly across all active radar tracks (or single target fallback)
             tracks = radar_tracks if radar_tracks else [
@@ -472,12 +579,27 @@ class SwarmGuidanceEngine:
                 leader_id=leader_id,
             )
 
+        # Compute relay chain positions evenly spaced from GCS (0,0) to mission centroid
+        relay_slots: Dict[str, Vec3] = {}
+        if relay_ids and mission_active:
+            mcx = sum(u.position.x for u in mission_active) / len(mission_active)
+            mcy = sum(u.position.y for u in mission_active) / len(mission_active)
+            ordered_relays = sorted(relay_ids)
+            rc = len(ordered_relays)
+            for r_i, rid in enumerate(ordered_relays):
+                frac = (r_i + 1) / (rc + 1)
+                relay_slots[rid] = Vec3(
+                    x=mcx * frac,
+                    y=mcy * frac,
+                    z=config.base_altitude + 25.0 + r_i * 4.0,
+                )
+
         # Compute per-UAV velocity commands
         commands: List[VelocityCommand] = []
         formation_errors: List[float] = []
 
         for idx, uav in enumerate(uavs):
-            if uav.status in (UAVStatus.FAULT, UAVStatus.OFFLINE, UAVStatus.GROUNDED) or config.paused:
+            if uav.status in (UAVStatus.FAULT, UAVStatus.OFFLINE, UAVStatus.GROUNDED, UAVStatus.CHARGING) or config.paused:
                 commands.append(VelocityCommand(uav_id=uav.id, vx=0.0, vy=0.0, vz=0.0, yaw_rad=uav.yaw_rad))
                 continue
 
@@ -493,12 +615,37 @@ class SwarmGuidanceEngine:
                 commands.append(VelocityCommand(uav_id=uav.id, vx=0.0, vy=0.0, vz=vz, yaw_rad=uav.yaw_rad))
                 continue
 
-            if config.mode == MissionMode.HOLD and uav.status != UAVStatus.LOW_BATTERY_RTL:
+            if uav.status == UAVStatus.RELAY:
+                rslot = relay_slots.get(uav.id, Vec3(x=0.0, y=0.0, z=config.base_altitude + 25.0))
+                uav.assigned_slot = rslot
+                dvx = (rslot.x - uav.position.x) * 0.9
+                dvy = (rslot.y - uav.position.y) * 0.9
+                target_z = rslot.z
+            elif uav.status == UAVStatus.RECONNECTING:
+                # Pull directly toward GCS (0, 0) to restore multi-hop mesh link
+                uav.assigned_slot = Vec3(x=0.0, y=0.0, z=target_alt)
+                dvx = (0.0 - uav.position.x) * 0.8
+                dvy = (0.0 - uav.position.y) * 0.8
+                target_z = target_alt
+            elif config.mode == MissionMode.HOLD and uav.status != UAVStatus.LOW_BATTERY_RTL:
                 uav.assigned_slot = None
-                commands.append(VelocityCommand(uav_id=uav.id, vx=0.0, vy=0.0, vz=0.0, yaw_rad=uav.yaw_rad))
+                if uav.airframe == AirframeType.FIXED_WING:
+                    # Fixed-wing cannot hover -> loiter circle at min airspeed
+                    yaw_next = uav.yaw_rad + config.fixed_wing_turn_rate * dt
+                    spd = min(config.max_speed, config.fixed_wing_min_speed)
+                    commands.append(
+                        VelocityCommand(
+                            uav_id=uav.id,
+                            vx=spd * math.cos(yaw_next),
+                            vy=spd * math.sin(yaw_next),
+                            vz=0.0,
+                            yaw_rad=yaw_next,
+                        )
+                    )
+                else:
+                    commands.append(VelocityCommand(uav_id=uav.id, vx=0.0, vy=0.0, vz=0.0, yaw_rad=uav.yaw_rad))
                 continue
-
-            if config.mode == MissionMode.RTL or uav.status == UAVStatus.LOW_BATTERY_RTL:
+            elif config.mode == MissionMode.RTL or uav.status == UAVStatus.LOW_BATTERY_RTL:
                 target_pt = uav.home
                 uav.assigned_slot = target_pt
                 dvx = (target_pt.x - uav.position.x) * config.kp_formation
@@ -566,17 +713,28 @@ class SwarmGuidanceEngine:
             vx, vy = self._apply_obstacle_avoidance(uav, vx, vy, obstacles, config.max_speed)
             if uav.link_type == LinkType.FIBER:
                 vx, vy = self._apply_fiber_tether_constraint(uav, vx, vy)
-            vx, vy = _clamp_vec2(vx, vy, config.max_speed)
+
+            # Fixed-wing kinematic constraints (minimum cruise airspeed + bounded bank turn rate)
+            if uav.airframe == AirframeType.FIXED_WING:
+                des_spd = math.hypot(vx, vy)
+                des_yaw = math.atan2(vy, vx) if des_spd > 0.4 else uav.yaw_rad + config.fixed_wing_turn_rate * dt
+                dyaw = math.atan2(math.sin(des_yaw - uav.yaw_rad), math.cos(des_yaw - uav.yaw_rad))
+                max_turn = config.fixed_wing_turn_rate * dt * 2.4
+                yaw_rad = uav.yaw_rad + _clamp(dyaw, -max_turn, max_turn)
+                cruise = max(min(config.max_speed, config.fixed_wing_min_speed), min(des_spd, config.max_speed))
+                vx = cruise * math.cos(yaw_rad)
+                vy = cruise * math.sin(yaw_rad)
+            else:
+                vx, vy = _clamp_vec2(vx, vy, config.max_speed)
+                yaw_rad = math.atan2(vy, vx) if math.hypot(vx, vy) > 0.35 else uav.yaw_rad
 
             vz = _clamp((target_z - uav.position.z) * 1.2, -config.max_climb_rate, config.max_climb_rate)
-            yaw_rad = math.atan2(vy, vx) if math.hypot(vx, vy) > 0.35 else uav.yaw_rad
 
             commands.append(VelocityCommand(uav_id=uav.id, vx=vx, vy=vy, vz=vz, yaw_rad=yaw_rad))
 
-        # Compute metrics & mesh links
+        # Compute metrics (comm_links already computed via BFS above)
         min_dist = float("inf")
         collision_warnings = 0
-        comm_links: List[List[str]] = []
         for i in range(len(airborne)):
             for j in range(i + 1, len(airborne)):
                 d = airborne[i].position.distance_2d(airborne[j].position)
@@ -584,12 +742,6 @@ class SwarmGuidanceEngine:
                     min_dist = d
                 if d < config.min_separation * 0.85:
                     collision_warnings += 1
-                # Fiber UAVs share ground-station backbone; RF UAVs link within comm_range
-                if (
-                    d <= config.comm_range
-                    or (airborne[i].link_type == LinkType.FIBER and airborne[j].link_type == LinkType.FIBER)
-                ):
-                    comm_links.append([airborne[i].id, airborne[j].id])
 
         if min_dist == float("inf"):
             min_dist = 0.0
@@ -597,12 +749,15 @@ class SwarmGuidanceEngine:
         avg_err = sum(formation_errors) / len(formation_errors) if formation_errors else 0.0
         avg_bat = sum(u.battery_pct for u in uavs) / max(len(uavs), 1)
         fiber_count = sum(1 for u in uavs if u.link_type == LinkType.FIBER)
+        mesh_conn_count = sum(1 for u in airborne if u.mesh_connected)
 
         metrics = SwarmMetrics(
             active_uavs=len(mission_active),
             airborne_uavs=len(airborne),
             faulted_uavs=faulted,
             fiber_uavs=fiber_count,
+            relay_uavs=len(relay_ids),
+            mesh_connected_uavs=mesh_conn_count,
             avg_battery_pct=round(avg_bat, 1),
             leader_id=leader_id,
             min_inter_uav_dist=round(min_dist, 2),

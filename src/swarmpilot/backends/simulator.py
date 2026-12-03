@@ -6,11 +6,11 @@ import math
 from typing import Dict, List, Tuple
 
 from swarmpilot.backends.base import FleetBackend
-from swarmpilot.models import LinkType, UAVState, UAVStatus, Vec3, VelocityCommand
+from swarmpilot.models import AirframeType, LinkType, UAVState, UAVStatus, Vec3, VelocityCommand
 
 
 class SimFleetBackend(FleetBackend):
-    """Zero-dependency 2.5D multi-UAV physics simulator with inertia, battery, and fiber tether."""
+    """Zero-dependency 2.5D multi-UAV physics simulator with inertia, battery, charging, fiber, and fixed-wing."""
 
     name: str = "sim"
 
@@ -18,6 +18,8 @@ class SimFleetBackend(FleetBackend):
         self._base_altitude = base_altitude
         self._uavs: Dict[str, UAVState] = {}
         self._tau_vel: float = 0.35
+        self._arena_limit: float = 280.0
+        self._tether_max_m: float = 240.0
         self.set_fleet_size(count)
 
     @staticmethod
@@ -95,6 +97,16 @@ class SimFleetBackend(FleetBackend):
             if uav is None:
                 continue
 
+            if uav.status == UAVStatus.CHARGING:
+                uav.velocity.x = 0.0
+                uav.velocity.y = 0.0
+                uav.velocity.z = 0.0
+                uav.position.z = 0.0
+                # Rapid automated battery-swap / fast-charge dock in simulator
+                uav.battery_pct = min(100.0, round(uav.battery_pct + 18.0 * dt, 2))
+                uav.battery_voltage = self._pct_to_voltage(uav.battery_pct)
+                continue
+
             if uav.status in (UAVStatus.FAULT, UAVStatus.OFFLINE, UAVStatus.GROUNDED):
                 uav.velocity.x *= max(0.0, 1.0 - dt * 3.0)
                 uav.velocity.y *= max(0.0, 1.0 - dt * 3.0)
@@ -114,11 +126,11 @@ class SimFleetBackend(FleetBackend):
             uav.position.y += uav.velocity.y * dt
             uav.position.z = max(0.0, uav.position.z + uav.velocity.z * dt)
 
-            # Hard safety clamp to prevent runaway outside simulation arena
+            # Dynamic arena clamp (scales with Local 250m / District 1km / Wide 3km presets)
             r = math.hypot(uav.position.x, uav.position.y)
-            if r > 260.0:
-                uav.position.x *= 260.0 / r
-                uav.position.y *= 260.0 / r
+            if r > self._arena_limit:
+                uav.position.x *= self._arena_limit / r
+                uav.position.y *= self._arena_limit / r
 
             diff = math.atan2(
                 math.sin(cmd.yaw_rad - uav.yaw_rad),
@@ -126,10 +138,11 @@ class SimFleetBackend(FleetBackend):
             )
             uav.yaw_rad += diff * min(1.0, dt * 6.0)
 
-            # Battery drain (slightly higher when fighting wind or climbing)
+            # Battery drain (Fixed-Wing has ~60% better endurance than Multirotor)
             speed = math.hypot(uav.velocity.x, uav.velocity.y)
             climb = max(0.0, uav.velocity.z)
-            drain = (0.014 + 0.002 * speed + 0.005 * climb) * dt
+            eff = 0.4 if uav.airframe == AirframeType.FIXED_WING else 1.0
+            drain = (0.014 + 0.002 * speed + 0.005 * climb) * eff * dt
             uav.battery_pct = max(2.0, round(uav.battery_pct - drain, 3))
             uav.battery_voltage = self._pct_to_voltage(uav.battery_pct)
 
@@ -153,7 +166,25 @@ class SimFleetBackend(FleetBackend):
         else:
             uav.link_type = LinkType.FIBER
             uav.protocol = "fiber_sim"
+            uav.tether_max_m = self._tether_max_m
         return True
+
+    def toggle_airframe(self, uav_id: str) -> bool:
+        uav = self._uavs.get(uav_id)
+        if uav is None:
+            return False
+        uav.airframe = (
+            AirframeType.FIXED_WING
+            if uav.airframe == AirframeType.MULTIROTOR
+            else AirframeType.MULTIROTOR
+        )
+        return True
+
+    def set_arena_limits(self, geofence_radius: float, tether_max_m: float) -> None:
+        self._arena_limit = max(260.0, geofence_radius * 1.15)
+        self._tether_max_m = tether_max_m
+        for u in self._uavs.values():
+            u.tether_max_m = tether_max_m
 
     def set_battery(self, uav_id: str, pct: float) -> bool:
         uav = self._uavs.get(uav_id)

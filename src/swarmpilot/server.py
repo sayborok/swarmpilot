@@ -73,6 +73,14 @@ class PayloadTriggerRequest(BaseModel):
     uav_id: Optional[str] = None
 
 
+class ArenaPresetRequest(BaseModel):
+    preset: str = "local"  # local | district | wide
+
+
+class ZoneRequest(SearchZone):
+    append: bool = False
+
+
 def create_app(
     backend: Optional[FleetBackend] = None,
     config: Optional[SwarmConfig] = None,
@@ -141,8 +149,27 @@ def create_app(
         return runtime.set_origin(req.lat, req.lon, req.zoom)
 
     @app.post("/api/zone")
-    async def set_search_zone(req: SearchZone):
-        return runtime.set_search_zone(req)
+    async def set_search_zone(req: ZoneRequest):
+        zone = SearchZone(
+            label=req.label,
+            min_x=req.min_x,
+            max_x=req.max_x,
+            min_y=req.min_y,
+            max_y=req.max_y,
+            polygon=req.polygon,
+        )
+        return runtime.set_search_zone(zone, append=req.append)
+
+    @app.post("/api/arena/preset")
+    async def set_arena_preset(req: ArenaPresetRequest):
+        return runtime.apply_arena_preset(req.preset)
+
+    @app.post("/api/uav/{uav_id}/toggle-airframe")
+    async def toggle_airframe(uav_id: str):
+        ok = runtime.toggle_airframe(uav_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="UAV not found or unsupported")
+        return {"uav_id": uav_id, "toggled_airframe": True}
 
     @app.post("/api/show/shape")
     async def set_custom_shape(req: CustomShapeRequest):

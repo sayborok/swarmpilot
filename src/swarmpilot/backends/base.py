@@ -44,6 +44,13 @@ class FleetBackend(ABC):
         """Toggle RF vs Fiber-Optic tethered mode on a UAV."""
         return False
 
+    def toggle_airframe(self, uav_id: str) -> bool:
+        """Toggle Multirotor vs Fixed-Wing airframe profile."""
+        return False
+
+    def set_arena_limits(self, geofence_radius: float, tether_max_m: float) -> None:
+        """Update dynamic arena clamp & fiber spool length when scaling coverage area."""
+
     def set_battery(self, uav_id: str, pct: float) -> bool:
         """Override battery percentage (simulator testing)."""
         return False

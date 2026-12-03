@@ -43,11 +43,19 @@ class LinkType(str, Enum):
     FIBER = "fiber"
 
 
+class AirframeType(str, Enum):
+    MULTIROTOR = "multirotor"
+    FIXED_WING = "fixed_wing"
+
+
 class UAVStatus(str, Enum):
     GROUNDED = "grounded"
+    CHARGING = "charging"
     TAKING_OFF = "taking_off"
     ACTIVE = "active"
     LEADER = "leader"
+    RELAY = "relay"
+    RECONNECTING = "reconnecting"
     LANDING = "landing"
     LOW_BATTERY_RTL = "low_battery_rtl"
     RTL = "rtl"
@@ -76,10 +84,12 @@ class GeoOrigin(BaseModel):
 
 
 class SearchZone(BaseModel):
+    label: str = "Zone-1"
     min_x: float = -140.0
     max_x: float = 140.0
     min_y: float = -140.0
     max_y: float = 140.0
+    polygon: List[Tuple[float, float]] = Field(default_factory=list)
 
 
 class VelocityCommand(BaseModel):
@@ -95,14 +105,17 @@ class UAVState(BaseModel):
     sysid: int
     protocol: str = "sim"  # sim | mavlink | udp_json | fiber_eth
     link_type: LinkType = LinkType.RF
+    airframe: AirframeType = AirframeType.MULTIROTOR
     position: Vec3 = Field(default_factory=Vec3)
     velocity: Vec3 = Field(default_factory=lambda: Vec3(x=0.0, y=0.0, z=0.0))
     yaw_rad: float = 0.0
     armed: bool = True
     battery_pct: float = 100.0
     battery_voltage: float = 24.8  # 6S LiPo nominal (21.0V..25.2V)
-    tether_max_m: float = 220.0  # Fiber spool length (only used when link_type == FIBER)
+    tether_max_m: float = 240.0  # Fiber spool length (only used when link_type == FIBER)
     tether_used_m: float = 0.0
+    mesh_connected: bool = True
+    mesh_hops: int = 1
     payload_type: str = "camera"  # camera | spotlight | beacon | relay
     payload_active: bool = False
     led_color: str = "#38bdf8"
@@ -144,6 +157,8 @@ class MappedCell(BaseModel):
 class CoverageState(BaseModel):
     grid_size: int = 16
     zone: SearchZone = Field(default_factory=SearchZone)
+    zone_queue: List[SearchZone] = Field(default_factory=list)
+    active_zone_index: int = 0
     visited: List[int] = Field(default_factory=list)
     mapped_cells: List[MappedCell] = Field(default_factory=list)
     coverage_pct: float = 0.0
@@ -167,7 +182,14 @@ class SwarmConfig(BaseModel):
     max_climb_rate: float = 4.0  # m/s vertical speed cap
     min_separation: float = 8.0  # meters hard safety bubble
     comm_range: float = 120.0  # meters mesh link visualization range
-    geofence_radius: float = 240.0  # meters from origin
+    geofence_radius: float = 240.0  # meters from origin (scalable up to 5000m)
+    arena_preset: str = "local"  # local (250m) | district (1000m) | wide (3000m)
+    grid_resolution: int = 16  # 16 | 24 | 32
+    relay_count: int = 0  # 0..3 autonomous comms relay UAVs
+    auto_rejoin: bool = True  # auto-recharge & rejoin mission after low-battery RTL
+    enforce_mesh_reconnect: bool = False  # pull back RF UAVs that drop off multi-hop mesh
+    fixed_wing_min_speed: float = 11.0  # m/s cruise speed for fixed-wing airframes
+    fixed_wing_turn_rate: float = 0.75  # rad/s max bank turn rate for fixed-wing airframes
     base_altitude: float = 20.0  # meters AGL
     altitude_layering: bool = False  # stagger altitude by 3m per UAV for safe real-world flight
     altitude_step: float = 3.0
@@ -188,6 +210,8 @@ class SwarmMetrics(BaseModel):
     airborne_uavs: int = 0
     faulted_uavs: int = 0
     fiber_uavs: int = 0
+    relay_uavs: int = 0
+    mesh_connected_uavs: int = 0
     avg_battery_pct: float = 100.0
     leader_id: Optional[str] = None
     min_inter_uav_dist: float = 0.0

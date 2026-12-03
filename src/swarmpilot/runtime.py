@@ -330,9 +330,36 @@ class SwarmRuntime:
         self.engine._log_event(f"MAP: Origin moved to ({lat:.4f}, {lon:.4f}) Z{zoom}")
         return self.origin
 
-    def set_search_zone(self, zone: SearchZone) -> SearchZone:
-        self.engine.set_search_zone(zone)
-        return self.engine.coverage.zone
+    def set_search_zone(self, zone: SearchZone, append: bool = False) -> SearchZone:
+        return self.engine.set_search_zone(zone, append=append)
+
+    def apply_arena_preset(self, preset: str) -> SwarmConfig:
+        presets = {
+            "local": (240.0, 120.0, 14.0, 240.0, 140.0, 16),
+            "district": (1000.0, 420.0, 24.0, 1200.0, 550.0, 24),
+            "wide": (3000.0, 900.0, 34.0, 3500.0, 1500.0, 32),
+        }
+        p = preset if preset in presets else "local"
+        geo_r, comm_r, max_spd, tether_m, zone_b, grid_res = presets[p]
+        self.config.arena_preset = p
+        self.config.geofence_radius = geo_r
+        self.config.comm_range = comm_r
+        self.config.max_speed = max_spd
+        self.config.grid_resolution = grid_res
+        self.backend.set_arena_limits(geofence_radius=geo_r, tether_max_m=tether_m)
+        self.engine.coverage.set_resolution(grid_res)
+        self.engine.set_search_zone(
+            SearchZone(label=f"{p.title()}-Zone", min_x=-zone_b, max_x=zone_b, min_y=-zone_b, max_y=zone_b),
+            append=False,
+        )
+        self.engine._log_event(f"ARENA: Scaled to {p.upper()} ({geo_r:.0f}m radius, {grid_res}x{grid_res} DEM)")
+        return self.config
+
+    def toggle_airframe(self, uav_id: str) -> bool:
+        ok = self.backend.toggle_airframe(uav_id)
+        if ok:
+            self.engine._log_event(f"AIRFRAME: {uav_id} toggled Multirotor <-> Fixed-Wing")
+        return ok
 
     def set_custom_shape(self, points: List[Tuple[float, float]]) -> List[Tuple[float, float]]:
         self.custom_shape_points = [(float(x), float(y)) for x, y in points]

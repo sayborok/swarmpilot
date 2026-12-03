@@ -449,6 +449,16 @@ body {
   gap: 5px;
 }
 
+.btn-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+.status-relay { background: #142f1c; color: var(--ok); }
+.status-charging { background: #17273b; color: #56d4e8; }
+.status-reconnecting { background: #3b2f13; color: var(--amber); }
+
 .seg-btn {
   padding: 6px 7px;
   background: var(--surface-2);

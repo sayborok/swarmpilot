@@ -70,6 +70,7 @@
         <button class="tool-btn" data-tool="target">TGT</button>
         <button class="tool-btn" data-tool="obstacle">NFZ</button>
         <button class="tool-btn" data-tool="zone">ZONE</button>
+        <button class="tool-btn" data-tool="poly" title="Click vertices, right-click to finish polygon zone">POLY</button>
         <button class="tool-btn" data-tool="show">DRAW</button>
         <button class="tool-btn" data-tool="fault">FAULT</button>
         <button class="tool-btn" data-tool="pan">PAN</button>
@@ -292,18 +293,49 @@
       <!-- TAB 5: PARAMS -->
       <div class="tab-pane" data-pane="params">
         <section class="block">
+          <div class="block-head"><span>OPERATIONAL SCALE (WIDE AREA)</span></div>
+          <div class="btn-grid-3" id="arenaGrid">
+            <button class="seg-btn active" data-arena="local">250m</button>
+            <button class="seg-btn" data-arena="district">1 km</button>
+            <button class="seg-btn" data-arena="wide">3 km</button>
+          </div>
+          <div class="block-head" style="margin-top:10px"><span>DEM GRID RESOLUTION</span></div>
+          <div class="btn-grid-3" id="gridResGroup">
+            <button class="seg-btn active" data-res="16">16x16</button>
+            <button class="seg-btn" data-res="24">24x24</button>
+            <button class="seg-btn" data-res="32">32x32</button>
+          </div>
+        </section>
+
+        <section class="block">
+          <div class="block-head"><span>RELAY CHAIN &amp; CONTINUITY</span></div>
+          <div class="field-row" style="margin-top:0">
+            <div class="field-head"><span>Autonomous Relay UAVs</span><span class="mono" id="valRelays">0</span></div>
+            <input type="range" id="rngRelays" min="0" max="3" step="1" value="0" />
+          </div>
+          <label class="check-row">
+            <input type="checkbox" id="chkAutoRejoin" checked />
+            <span>Auto-Charge &amp; Rejoin (24/7 Shift)</span>
+          </label>
+          <label class="check-row">
+            <input type="checkbox" id="chkMeshGuard" />
+            <span>Multi-Hop Mesh Reconnect Guard</span>
+          </label>
+        </section>
+
+        <section class="block">
           <div class="block-head"><span>KINEMATICS &amp; SAFETY</span></div>
           <div class="field-row">
             <div class="field-head"><span>Formation Spacing</span><span class="mono" id="valSpacing">16 m</span></div>
-            <input type="range" id="rngSpacing" min="8" max="36" step="1" value="16" />
+            <input type="range" id="rngSpacing" min="8" max="60" step="1" value="16" />
           </div>
           <div class="field-row">
             <div class="field-head"><span>Max Ground Speed</span><span class="mono" id="valSpeed">14 m/s</span></div>
-            <input type="range" id="rngSpeed" min="4" max="24" step="1" value="14" />
+            <input type="range" id="rngSpeed" min="4" max="38" step="1" value="14" />
           </div>
           <div class="field-row">
             <div class="field-head"><span>Min Separation</span><span class="mono" id="valSep">8 m</span></div>
-            <input type="range" id="rngSep" min="4" max="18" step="1" value="8" />
+            <input type="range" id="rngSep" min="4" max="24" step="1" value="8" />
           </div>
           <div class="field-row">
             <div class="field-head"><span>Auto-RTL Battery</span><span class="mono" id="valBatRtl">20%</span></div>

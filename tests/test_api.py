@@ -111,6 +111,10 @@ def test_rest_api_endpoints():
         assert csv_res.status_code == 200
         assert "sim_time_s,uav_id" in csv_res.text
 
+        # Wide-area preset & fixed-wing airframe toggle
+        assert client.post("/api/arena/preset", json={"preset": "district"}).status_code == 200
+        assert client.post("/api/uav/UAV-01/toggle-airframe").status_code == 200
+
         # Web GCS HTML served at /
         res = client.get("/")
         assert res.status_code == 200

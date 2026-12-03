@@ -289,5 +289,56 @@ def test_multi_target_subswarm_encirclement_and_payload():
     assert all(u.payload_active and u.payload_type == "spotlight" for u in snap.uavs)
 
 
+def test_wide_area_polygon_relay_and_fixed_wing():
+    from swarmpilot.models import AirframeType, SearchZone
+
+    backend = SimFleetBackend(count=8)
+    runtime = SwarmRuntime(backend=backend)
+    runtime.clear_obstacles()
+
+    # Scale to 1km District preset & enable 2 autonomous relays
+    cfg = runtime.apply_arena_preset("district")
+    assert cfg.geofence_radius == 1000.0
+    assert cfg.grid_resolution == 24
+    runtime.update_config({"relay_count": 2, "mode": MissionMode.AREA_COVERAGE})
+
+    # Queue a custom polygon zone
+    poly = [(-200.0, -150.0), (250.0, -100.0), (180.0, 220.0), (-220.0, 180.0)]
+    runtime.set_search_zone(SearchZone(label="Poly-1", polygon=poly), append=False)
+    runtime.toggle_airframe("UAV-01")
+
+    for _ in range(120):
+        snap = runtime.step(0.05)
+
+    assert snap.metrics.relay_uavs == 2
+    assert snap.metrics.mesh_connected_uavs > 0
+    uav1 = next(u for u in snap.uavs if u.id == "UAV-01")
+    assert uav1.airframe == AirframeType.FIXED_WING
+    assert math.hypot(uav1.velocity.x, uav1.velocity.y) >= 8.0
+
+
+def test_auto_charge_and_rejoin_continuity():
+    backend = SimFleetBackend(count=4)
+    runtime = SwarmRuntime(backend=backend)
+    runtime.clear_obstacles()
+    runtime.update_config({"auto_rejoin": True, "mode": MissionMode.FOLLOW_WAYPOINT})
+    runtime.set_waypoint(-90.0, -60.0)
+
+    # Trigger low battery on UAV-04 near home -> should RTL -> Land -> Charge -> Auto-Takeoff -> Rejoin
+    runtime.set_battery("UAV-04", 15.0)
+    saw_charging = False
+    for _ in range(420):
+        snap = runtime.step(0.05)
+        u4 = next(u for u in snap.uavs if u.id == "UAV-04")
+        if u4.status == UAVStatus.CHARGING:
+            saw_charging = True
+        if saw_charging and u4.status in (UAVStatus.ACTIVE, UAVStatus.LEADER):
+            break
+
+    assert saw_charging is True
+    assert u4.battery_pct > 90.0
+
+
+
 
 

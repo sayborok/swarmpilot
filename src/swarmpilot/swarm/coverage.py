@@ -1,4 +1,4 @@
-"""Cooperative multi-UAV area search, live ground terrain/DEM mapping, and GeoJSON export."""
+"""Cooperative multi-UAV area search, polygon zones, adaptive DEM mapping, and GeoJSON export."""
 
 from __future__ import annotations
 
@@ -8,8 +8,24 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from swarmpilot.models import CoverageState, GeoOrigin, MappedCell, Obstacle, SearchZone, UAVState, Vec3
 
 
+def _point_in_polygon(x: float, y: float, poly: List[Tuple[float, float]]) -> bool:
+    """Standard ray-casting point-in-polygon check."""
+    inside = False
+    n = len(poly)
+    if n < 3:
+        return True
+    j = n - 1
+    for i in range(n):
+        xi, yi = poly[i]
+        xj, yj = poly[j]
+        if ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-9) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
 class CoveragePlanner:
-    """Divides a user-defined search zone into grid cells, assigns sweep lanes, and builds a live ground map."""
+    """Supports arbitrary polygon zones, multi-zone queues, adaptive resolution, and live DEM mapping."""
 
     def __init__(
         self,
@@ -17,25 +33,25 @@ class CoveragePlanner:
         zone: Optional[SearchZone] = None,
         sensor_radius: float = 17.5,
     ) -> None:
-        self.grid_size = grid_size
+        self.grid_size = max(8, min(40, grid_size))
         self.zone = zone or SearchZone()
+        self.zone_queue: List[SearchZone] = [self.zone.model_copy(deep=True)]
+        self.active_zone_index: int = 0
         self.sensor_radius = sensor_radius
         self._visited: Set[int] = set()
         self._centers: List[Tuple[float, float]] = []
+        self._in_zone_mask: List[bool] = []
         self._terrain: Dict[int, MappedCell] = {}
         self._rebuild_grid()
 
     def _synthesize_cell(self, idx: int, cx: float, cy: float) -> MappedCell:
-        """Synthesize realistic elevation (DEM) & surface class for simulated ground mapping."""
-        # Smooth multi-frequency topographic field (higher inland south, coastal north near Marmara)
         elev = (
             14.0
-            - 0.075 * cy
-            + 8.5 * math.sin(cx * 0.022) * math.cos(cy * 0.019)
-            + 4.0 * math.cos((cx + cy) * 0.035)
+            - 0.055 * cy
+            + 11.0 * math.sin(cx * 0.015) * math.cos(cy * 0.014)
+            + 5.0 * math.cos((cx + cy) * 0.025)
         )
         elev = round(max(0.0, elev), 1)
-        # Deterministic sparse thermal/structural anomalies (~4% of cells)
         hash_val = abs(math.sin(cx * 12.9898 + cy * 78.233) * 43758.5453) % 1.0
         if elev <= 1.2:
             surface = "water"
@@ -49,41 +65,94 @@ class CoveragePlanner:
             surface = "urban"
         return MappedCell(idx=idx, elevation_m=elev, surface=surface)
 
-    def _rebuild_grid(self) -> None:
-        cell_w = (self.zone.max_x - self.zone.min_x) / self.grid_size
-        cell_h = (self.zone.max_y - self.zone.min_y) / self.grid_size
-        self._centers = []
-        self._terrain = {}
-        idx = 0
-        for r in range(self.grid_size):
-            cy = self.zone.min_y + (r + 0.5) * cell_h
-            for c in range(self.grid_size):
-                cx = self.zone.min_x + (c + 0.5) * cell_w
-                self._centers.append((cx, cy))
-                self._terrain[idx] = self._synthesize_cell(idx, cx, cy)
-                idx += 1
+    def _normalize_zone(self, zone: SearchZone) -> SearchZone:
+        if zone.polygon and len(zone.polygon) >= 3:
+            xs = [p[0] for p in zone.polygon]
+            ys = [p[1] for p in zone.polygon]
+            min_x, max_x = min(xs), max(xs)
+            min_y, max_y = min(ys), max(ys)
+        else:
+            min_x = min(zone.min_x, zone.max_x)
+            max_x = max(zone.min_x, zone.max_x)
+            min_y = min(zone.min_y, zone.max_y)
+            max_y = max(zone.min_y, zone.max_y)
 
-    def set_zone(self, zone: SearchZone) -> None:
-        min_x = min(zone.min_x, zone.max_x)
-        max_x = max(zone.min_x, zone.max_x)
-        min_y = min(zone.min_y, zone.max_y)
-        max_y = max(zone.min_y, zone.max_y)
         if max_x - min_x < 40.0:
             cx = (min_x + max_x) / 2.0
             min_x, max_x = cx - 20.0, cx + 20.0
         if max_y - min_y < 40.0:
             cy = (min_y + max_y) / 2.0
             min_y, max_y = cy - 20.0, cy + 20.0
-        self.zone = SearchZone(min_x=min_x, max_x=max_x, min_y=min_y, max_y=max_y)
-        cell_diag = math.hypot((max_x - min_x) / self.grid_size, (max_y - min_y) / self.grid_size)
-        self.sensor_radius = max(12.0, cell_diag * 0.85)
-        self._visited.clear()
-        self._rebuild_grid()
+        return SearchZone(
+            label=zone.label,
+            min_x=min_x,
+            max_x=max_x,
+            min_y=min_y,
+            max_y=max_y,
+            polygon=list(zone.polygon),
+        )
+
+    def _rebuild_grid(self) -> None:
+        cell_w = (self.zone.max_x - self.zone.min_x) / self.grid_size
+        cell_h = (self.zone.max_y - self.zone.min_y) / self.grid_size
+        cell_diag = math.hypot(cell_w, cell_h)
+        self.sensor_radius = max(14.0, cell_diag * 0.72)
+        self._centers = []
+        self._in_zone_mask = []
+        self._terrain = {}
+        has_poly = len(self.zone.polygon) >= 3
+        idx = 0
+        for r in range(self.grid_size):
+            cy = self.zone.min_y + (r + 0.5) * cell_h
+            for c in range(self.grid_size):
+                cx = self.zone.min_x + (c + 0.5) * cell_w
+                self._centers.append((cx, cy))
+                in_poly = _point_in_polygon(cx, cy, self.zone.polygon) if has_poly else True
+                self._in_zone_mask.append(in_poly)
+                self._terrain[idx] = self._synthesize_cell(idx, cx, cy)
+                idx += 1
+
+    def set_resolution(self, grid_size: int) -> None:
+        new_size = max(8, min(40, int(grid_size)))
+        if new_size != self.grid_size:
+            self.grid_size = new_size
+            self._visited.clear()
+            self._rebuild_grid()
+
+    def set_zone(self, zone: SearchZone, append: bool = False) -> SearchZone:
+        norm = self._normalize_zone(zone)
+        if append:
+            if not norm.label or norm.label == "Zone-1":
+                norm.label = f"Zone-{len(self.zone_queue) + 1}"
+            self.zone_queue.append(norm)
+            if len(self.zone_queue) == 1:
+                self.active_zone_index = 0
+                self.zone = norm
+                self._visited.clear()
+                self._rebuild_grid()
+        else:
+            self.zone = norm
+            self.zone_queue = [norm]
+            self.active_zone_index = 0
+            self._visited.clear()
+            self._rebuild_grid()
+        return norm
+
+    def advance_zone_if_ready(self) -> Optional[SearchZone]:
+        if self.active_zone_index + 1 < len(self.zone_queue):
+            self.active_zone_index += 1
+            self.zone = self.zone_queue[self.active_zone_index]
+            self._visited.clear()
+            self._rebuild_grid()
+            return self.zone
+        return None
 
     def reset(self) -> None:
         self._visited.clear()
 
-    def _is_blocked(self, cx: float, cy: float, obstacles: List[Obstacle]) -> bool:
+    def _is_blocked(self, idx: int, cx: float, cy: float, obstacles: List[Obstacle]) -> bool:
+        if not self._in_zone_mask[idx]:
+            return True
         for obs in obstacles:
             if math.hypot(cx - obs.x, cy - obs.y) <= obs.radius + 8.0:
                 return True
@@ -94,7 +163,7 @@ class CoveragePlanner:
         for uav in active_uavs:
             ux, uy = uav.position.x, uav.position.y
             for idx, (cx, cy) in enumerate(self._centers):
-                if idx in self._visited:
+                if idx in self._visited or not self._in_zone_mask[idx]:
                     continue
                 if (ux - cx) ** 2 + (uy - cy) ** 2 <= r2:
                     self._visited.add(idx)
@@ -104,7 +173,9 @@ class CoveragePlanner:
         hotspots = sum(1 for c in mapped if c.surface == "hotspot")
         return CoverageState(
             grid_size=self.grid_size,
-            zone=self.zone.model_copy(),
+            zone=self.zone.model_copy(deep=True),
+            zone_queue=[z.model_copy(deep=True) for z in self.zone_queue],
+            active_zone_index=self.active_zone_index,
             visited=sorted(self._visited),
             mapped_cells=mapped,
             coverage_pct=coverage_pct,
@@ -112,7 +183,6 @@ class CoveragePlanner:
         )
 
     def export_geojson(self, origin: GeoOrigin) -> Dict[str, Any]:
-        """Export all mapped ground cells as a WGS84 GeoJSON FeatureCollection (QGIS/Google Earth ready)."""
         cell_w = (self.zone.max_x - self.zone.min_x) / self.grid_size
         cell_h = (self.zone.max_y - self.zone.min_y) / self.grid_size
         cos_lat = max(0.2, math.cos(math.radians(origin.lat)))
@@ -144,6 +214,7 @@ class CoveragePlanner:
                 {
                     "type": "Feature",
                     "properties": {
+                        "zone": self.zone.label,
                         "cell_id": idx,
                         "elevation_m": cell.elevation_m,
                         "surface": cell.surface,
@@ -166,7 +237,7 @@ class CoveragePlanner:
         valid_cells: List[int] = []
         unvisited_set: Set[int] = set()
         for idx, (cx, cy) in enumerate(self._centers):
-            if self._is_blocked(cx, cy, obstacles):
+            if self._is_blocked(idx, cx, cy, obstacles):
                 continue
             valid_cells.append(idx)
             if idx not in self._visited:

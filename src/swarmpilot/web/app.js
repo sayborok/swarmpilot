@@ -16,11 +16,12 @@
   let isPanning = false;
   let panStart = null;
 
-  // Interactive drag states for Draw Zone & Draw Show
+  // Interactive drag states for Draw Zone, Polygon & Draw Show
   let isDragging = false;
   let dragStart = null;
   let dragCurrent = null;
   let drawnShowPoints = [];
+  let polyPoints = [];
 
   const trails = new Map();
   const MAX_TRAIL = 55;
@@ -259,8 +260,11 @@
     document.getElementById("chkAltLayer").checked = snap.config.altitude_layering;
     document.getElementById("chkWindGusts").checked = snap.config.wind_gusts;
     document.getElementById("chkAutoShapeCount").checked = snap.config.auto_shape_fleet_size;
+    document.getElementById("chkAutoRejoin").checked = snap.config.auto_rejoin;
+    document.getElementById("chkMeshGuard").checked = snap.config.enforce_mesh_reconnect;
 
     syncSlider("rngFleet", "valFleet", snap.uavs.length, "", 0);
+    syncSlider("rngRelays", "valRelays", snap.config.relay_count, "", 0);
     syncSlider("rngSpacing", "valSpacing", snap.config.spacing, " m", 0);
     syncSlider("rngSpeed", "valSpeed", snap.config.max_speed, " m/s", 0);
     syncSlider("rngSep", "valSep", snap.config.min_separation, " m", 0);
@@ -268,6 +272,13 @@
     syncSlider("rngShowScale", "valShowScale", snap.config.show_scale, " m", 0);
     syncSlider("rngWindSpd", "valWindSpd", snap.config.wind_speed, " m/s", 1);
     syncSlider("rngWindDir", "valWindDir", snap.config.wind_direction_deg, "°", 0);
+
+    document.querySelectorAll("#arenaGrid .seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.arena === snap.config.arena_preset);
+    });
+    document.querySelectorAll("#gridResGroup .seg-btn").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.res) === snap.config.grid_resolution);
+    });
 
     document.querySelectorAll("#modeGrid .seg-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.mode === snap.config.mode);
@@ -336,7 +347,7 @@
     }
 
     const key = snap.uavs
-      .map((u) => `${u.id}:${u.status}:${u.link_type}:${Math.round(u.position.z)}:${Math.round(u.battery_pct)}:${Math.round(u.tether_used_m)}`)
+      .map((u) => `${u.id}:${u.status}:${u.link_type}:${u.airframe}:${u.mesh_hops}:${Math.round(u.position.z)}:${Math.round(u.battery_pct)}:${Math.round(u.tether_used_m)}`)
       .join("|");
     if (key !== lastRosterKey) {
       lastRosterKey = key;
@@ -345,7 +356,9 @@
         .map((u) => {
           const isFault = u.status === "fault";
           const isFiber = u.link_type === "fiber";
+          const isFw = u.airframe === "fixed_wing";
           const spool = isFiber ? ` · FIB ${u.tether_used_m.toFixed(0)}/${u.tether_max_m.toFixed(0)}m` : "";
+          const hop = u.mesh_hops >= 0 ? `H${u.mesh_hops}` : "NO-LINK";
           return `
             <div class="roster-item">
               <div class="roster-meta">
@@ -353,8 +366,9 @@
                   <span>${u.id}</span>
                   <span class="tag status-${u.status}">${u.status.replace(/_/g, " ")}</span>
                   <span class="link-tag link-${u.link_type}" data-link-uav="${u.id}" title="Toggle RF / Fiber-Optic">${isFiber ? "FIBER" : "RF"}</span>
+                  <span class="link-tag link-rf" data-airframe-uav="${u.id}" title="Toggle Multirotor / Fixed-Wing">${isFw ? "FW" : "MR"}</span>
                 </div>
-                <div class="roster-sub">ALT ${u.position.z.toFixed(0)}m · ${u.battery_pct.toFixed(0)}% (${u.battery_voltage.toFixed(1)}V)${spool}</div>
+                <div class="roster-sub">ALT ${u.position.z.toFixed(0)}m · ${u.battery_pct.toFixed(0)}% (${u.battery_voltage.toFixed(1)}V) · ${hop}${spool}</div>
               </div>
               <div class="roster-actions">
                 <button class="mini-btn" data-lowbat-uav="${u.id}" title="Simulate 15% low battery">15%</button>
@@ -497,6 +511,26 @@
   document.getElementById("chkAutoShapeCount").addEventListener("change", (e) => {
     apiPost("/api/config", { auto_shape_fleet_size: e.target.checked });
   });
+  document.getElementById("chkAutoRejoin").addEventListener("change", (e) => {
+    apiPost("/api/config", { auto_rejoin: e.target.checked });
+  });
+  document.getElementById("chkMeshGuard").addEventListener("change", (e) => {
+    apiPost("/api/config", { enforce_mesh_reconnect: e.target.checked });
+  });
+  document.getElementById("arenaGrid").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-arena]");
+    if (!btn) return;
+    const p = btn.dataset.arena;
+    apiPost("/api/arena/preset", { preset: p });
+    viewZoom = p === "wide" ? 0.08 : p === "district" ? 0.22 : 0.65;
+    panX = 0;
+    panY = 0;
+    updateScaleBar();
+  });
+  document.getElementById("gridResGroup").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-res]");
+    if (btn) apiPost("/api/config", { grid_resolution: Number(btn.dataset.res) });
+  });
   document.getElementById("btnSimRadar").addEventListener("click", () => {
     apiPost("/api/radar/demo");
   });
@@ -518,7 +552,7 @@
 
   // Zoom controls (+ / - / 1:1 / Mouse Wheel)
   function zoomBy(factor) {
-    viewZoom = Math.max(0.12, Math.min(4.5, viewZoom * factor));
+    viewZoom = Math.max(0.04, Math.min(4.5, viewZoom * factor));
     updateScaleBar();
   }
   document.getElementById("btnZoomIn").addEventListener("click", () => zoomBy(1.3));
@@ -548,6 +582,7 @@
     });
   }
   bindSlider("rngFleet", "valFleet", "", (v) => apiPost("/api/fleet/size", { count: v }));
+  bindSlider("rngRelays", "valRelays", "", (v) => apiPost("/api/config", { relay_count: v }));
   bindSlider("rngSpacing", "valSpacing", " m", (v) => apiPost("/api/config", { spacing: v }));
   bindSlider("rngSpeed", "valSpeed", " m/s", (v) => apiPost("/api/config", { max_speed: v }));
   bindSlider("rngSep", "valSep", " m", (v) => apiPost("/api/config", { min_separation: v }));
@@ -556,12 +591,14 @@
   bindSlider("rngWindSpd", "valWindSpd", " m/s", (v) => apiPost("/api/config", { wind_speed: v }), 1);
   bindSlider("rngWindDir", "valWindDir", "°", (v) => apiPost("/api/config", { wind_direction_deg: v }));
 
-  // Roster actions (Fault, Low Battery, RF<->Fiber toggle)
+  // Roster actions (Fault, Low Battery, RF<->Fiber, MR<->FW toggle)
   document.getElementById("rosterList").addEventListener("click", (e) => {
     const faultBtn = e.target.closest("[data-fault-uav]");
     if (faultBtn) return apiPost(`/api/uav/${faultBtn.dataset.faultUav}/toggle-fault`);
     const linkBtn = e.target.closest("[data-link-uav]");
     if (linkBtn) return apiPost(`/api/uav/${linkBtn.dataset.linkUav}/toggle-link`);
+    const afBtn = e.target.closest("[data-airframe-uav]");
+    if (afBtn) return apiPost(`/api/uav/${afBtn.dataset.airframeUav}/toggle-airframe`);
     const batBtn = e.target.closest("[data-lowbat-uav]");
     if (batBtn) return apiPost(`/api/uav/${batBtn.dataset.lowbatUav}/battery`, { pct: 15.0 });
   });
@@ -637,6 +674,13 @@
   canvas.addEventListener("contextmenu", (e) => {
     e.preventDefault();
     if (!state) return;
+    if (activeTool === "poly" && polyPoints.length >= 3) {
+      const append = state.coverage && state.coverage.zone_queue && state.coverage.zone_queue.length > 0;
+      apiPost("/api/zone", { polygon: polyPoints, append });
+      apiPost("/api/config", { mode: "area_coverage" });
+      polyPoints = [];
+      return;
+    }
     const rect = canvas.getBoundingClientRect();
     const pt = screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
     for (const obs of state.obstacles) {
@@ -651,6 +695,11 @@
     if (!state || activeTool === "zone" || activeTool === "show" || activeTool === "pan" || e.shiftKey) return;
     const rect = canvas.getBoundingClientRect();
     const pt = screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
+
+    if (activeTool === "poly") {
+      polyPoints.push([pt.x, pt.y]);
+      return;
+    }
 
     if (activeTool === "waypoint") {
       apiPost("/api/waypoint", { x: pt.x, y: pt.y });
@@ -773,14 +822,44 @@
       const cellW = (z.max_x - z.min_x) / gSize;
       const cellH = (z.max_y - z.min_y) / gSize;
 
-      const tl = worldToScreen(z.min_x, z.max_y);
-      const br = worldToScreen(z.max_x, z.min_y);
-      ctx.save();
-      ctx.setLineDash([5, 4]);
-      ctx.strokeStyle = "rgba(63, 185, 80, 0.7)";
-      ctx.lineWidth = 1.4;
-      ctx.strokeRect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
-      ctx.restore();
+      // Queued / Polygon zone outlines
+      const qZones = state.coverage.zone_queue || [z];
+      qZones.forEach((qz, zi) => {
+        ctx.save();
+        ctx.setLineDash([5, 4]);
+        ctx.strokeStyle = zi === state.coverage.active_zone_index ? "rgba(63, 185, 80, 0.85)" : "rgba(148, 163, 184, 0.45)";
+        ctx.lineWidth = zi === state.coverage.active_zone_index ? 1.6 : 1.1;
+        if (qz.polygon && qz.polygon.length >= 3) {
+          ctx.beginPath();
+          qz.polygon.forEach(([px, py], pi) => {
+            const sp = worldToScreen(px, py);
+            if (pi === 0) ctx.moveTo(sp.x, sp.y);
+            else ctx.lineTo(sp.x, sp.y);
+          });
+          ctx.closePath();
+          ctx.stroke();
+        } else {
+          const ztl = worldToScreen(qz.min_x, qz.max_y);
+          const zbr = worldToScreen(qz.max_x, qz.min_y);
+          ctx.strokeRect(ztl.x, ztl.y, zbr.x - ztl.x, zbr.y - ztl.y);
+        }
+        ctx.restore();
+      });
+
+      // In-progress polygon preview
+      if (polyPoints.length > 0) {
+        ctx.save();
+        ctx.strokeStyle = "#3fb950";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        polyPoints.forEach(([px, py], pi) => {
+          const sp = worldToScreen(px, py);
+          if (pi === 0) ctx.moveTo(sp.x, sp.y);
+          else ctx.lineTo(sp.x, sp.y);
+        });
+        ctx.stroke();
+        ctx.restore();
+      }
 
       const surfaceFill = {
         water: "rgba(37, 99, 235, 0.34)",
@@ -1101,6 +1180,25 @@
         ctx.restore();
       }
 
+      // Relay UAV radio halo & GCS backbone line
+      if (u.status === "relay") {
+        const gcs = worldToScreen(0, 0);
+        ctx.save();
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = "rgba(63, 185, 80, 0.55)";
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(gcs.x, gcs.y);
+        ctx.lineTo(p.x, p.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 14, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(63, 185, 80, 0.75)";
+        ctx.stroke();
+        ctx.restore();
+      }
+
       const color = u.led_color || "#38bdf8";
 
       if (isLightShow && u.status !== "fault" && u.status !== "grounded") {
@@ -1111,6 +1209,30 @@
         ctx.beginPath();
         ctx.arc(p.x, p.y, 6.5, 0, Math.PI * 2);
         ctx.fill();
+        ctx.restore();
+      } else if (u.airframe === "fixed_wing") {
+        // Swept-wing Fixed-Wing icon
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(-u.yaw_rad);
+        ctx.beginPath();
+        ctx.moveTo(11, 0);
+        ctx.lineTo(1, -2);
+        ctx.lineTo(-4, -10);
+        ctx.lineTo(-7, -10);
+        ctx.lineTo(-4, -2);
+        ctx.lineTo(-9, -4);
+        ctx.lineTo(-9, 4);
+        ctx.lineTo(-4, 2);
+        ctx.lineTo(-7, 10);
+        ctx.lineTo(-4, 10);
+        ctx.lineTo(1, 2);
+        ctx.closePath();
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.strokeStyle = "#0b101b";
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
         ctx.restore();
       } else {
         ctx.save();
