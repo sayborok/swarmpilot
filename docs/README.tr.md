@@ -23,6 +23,11 @@ Tek bir temel prensip üzerine kuruldu: aynı sürü yönlendirme, çarpışma �
 | :---: | :---: |
 | ![Area Ground Mapping](media/03_area_ground_mapping.png) | ![Light Show](media/04_light_show_crescent_star.png) |
 
+<p align="center">
+  <b>Akustik + Pasif RF Üçgenleme &amp; Öz-Öğrenen AI Drone Sınıflandırıcı</b><br/>
+  <img src="media/05_acoustic_rf_ai_detection.png" alt="Akustik + RF AI Drone Tespiti" width="900" />
+</p>
+
 ---
 
 ## Mimari

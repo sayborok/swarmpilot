@@ -23,6 +23,11 @@
 | :---: | :---: |
 | ![Area Ground Mapping](media/03_area_ground_mapping.png) | ![Light Show](media/04_light_show_crescent_star.png) |
 
+<p align="center">
+  <b>Акустическая + RF триангуляция и самообучаемый ИИ-классификатор БПЛА</b><br/>
+  <img src="media/05_acoustic_rf_ai_detection.png" alt="Acoustic + RF AI Drone Detection" width="900" />
+</p>
+
 ---
 
 ## Архитектура

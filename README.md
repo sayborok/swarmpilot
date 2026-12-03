@@ -23,6 +23,11 @@ It is built around a single principle: the exact same swarm guidance, collision 
 | :---: | :---: |
 | ![Area Ground Mapping](docs/media/03_area_ground_mapping.png) | ![Light Show](docs/media/04_light_show_crescent_star.png) |
 
+<p align="center">
+  <b>Acoustic + Passive RF Triangulation &amp; Online Self-Learning AI Classifier</b><br/>
+  <img src="docs/media/05_acoustic_rf_ai_detection.png" alt="Acoustic + RF AI Drone Detection" width="900" />
+</p>
+
 ---
 
 ## Architecture
