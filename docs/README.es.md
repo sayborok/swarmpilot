@@ -89,6 +89,7 @@ Abre **http://127.0.0.1:8000** en tu navegador.
 
 ## Documentación (4 idiomas)
 
+- **Guía Completa de Usuario (Todas las funciones + IA Acústica/RF):** [English](USER_GUIDE.md) | [Türkçe](USER_GUIDE.tr.md) | [Русский](USER_GUIDE.ru.md) | [Español](USER_GUIDE.es.md)
 - **Guía de ArduPilot / PX4 SITL y vuelos reales:** [English](SITL_GUIDE.md) | [Türkçe](SITL_GUIDE.tr.md) | [Русский](SITL_GUIDE.ru.md) | [Español](SITL_GUIDE.es.md)
 - **Protocolos universales de drones y radar externo:** [English](UNIVERSAL_ADAPTERS.md) | [Türkçe](UNIVERSAL_ADAPTERS.tr.md) | [Русский](UNIVERSAL_ADAPTERS.ru.md) | [Español](UNIVERSAL_ADAPTERS.es.md)
 

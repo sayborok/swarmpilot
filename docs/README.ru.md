@@ -89,6 +89,7 @@ python -m swarmpilot --backend sim --uavs 12
 
 ## Документация (4 языка)
 
+- **Полное руководство пользователя (все функции + Акустика/RF ИИ):** [English](USER_GUIDE.md) | [Türkçe](USER_GUIDE.tr.md) | [Русский](USER_GUIDE.ru.md) | [Español](USER_GUIDE.es.md)
 - **Руководство по ArduPilot / PX4 SITL и реальным полётам:** [English](SITL_GUIDE.md) | [Türkçe](SITL_GUIDE.tr.md) | [Русский](SITL_GUIDE.ru.md) | [Español](SITL_GUIDE.es.md)
 - **Универсальные протоколы БПЛА и внешних радаров:** [English](UNIVERSAL_ADAPTERS.md) | [Türkçe](UNIVERSAL_ADAPTERS.tr.md) | [Русский](UNIVERSAL_ADAPTERS.ru.md) | [Español](UNIVERSAL_ADAPTERS.es.md)
 

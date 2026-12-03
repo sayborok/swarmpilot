@@ -91,6 +91,7 @@ Tarayıcıda **http://127.0.0.1:8000** adresini açın.
 
 ## Dokümantasyon (4 Dil)
 
+- **Kapsamlı Kullanım Kılavuzu (Tüm Özellikler + Akustik/RF AI):** [English](USER_GUIDE.md) | [Türkçe](USER_GUIDE.tr.md) | [Русский](USER_GUIDE.ru.md) | [Español](USER_GUIDE.es.md)
 - **ArduPilot / PX4 SITL & Gerçek Uçuş Rehberi:** [English](SITL_GUIDE.md) | [Türkçe](SITL_GUIDE.tr.md) | [Русский](SITL_GUIDE.ru.md) | [Español](SITL_GUIDE.es.md)
 - **Evrensel Drone & Harici Radar Protokolleri:** [English](UNIVERSAL_ADAPTERS.md) | [Türkçe](UNIVERSAL_ADAPTERS.tr.md) | [Русский](UNIVERSAL_ADAPTERS.ru.md) | [Español](UNIVERSAL_ADAPTERS.es.md)
 

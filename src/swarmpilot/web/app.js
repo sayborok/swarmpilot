@@ -256,6 +256,7 @@
     if (sepHistory.length > MAX_HIST) sepHistory.shift();
     if (errHistory.length > MAX_HIST) errHistory.shift();
     drawTelemetryCharts(snap);
+    syncAcousticUI(snap);
     document.getElementById("chkMovingTarget").checked = snap.target.moving;
     document.getElementById("chkAltLayer").checked = snap.config.altitude_layering;
     document.getElementById("chkWindGusts").checked = snap.config.wind_gusts;
@@ -548,6 +549,84 @@
   document.getElementById("radarList").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-select-track]");
     if (btn) apiPost(`/api/radar/select/${btn.dataset.selectTrack}`);
+  });
+
+  // Acoustic + RF AI Detector Controls + Real Browser Microphone (Web Audio API)
+  document.getElementById("btnAcousticSim").addEventListener("click", () => {
+    apiPost("/api/acoustic/sim");
+  });
+  document.getElementById("chkAutoLearn").addEventListener("change", (e) => {
+    apiPost("/api/acoustic/autolearn", { enabled: e.target.checked });
+  });
+  document.getElementById("btnLearnSig").addEventListener("click", () => {
+    const inp = document.getElementById("inpLearnLabel");
+    const label = (inp.value || "").trim();
+    if (!label) return;
+    apiPost("/api/acoustic/learn", { label });
+    inp.value = "";
+  });
+
+  let micStream = null;
+  let micTimer = null;
+  document.getElementById("btnMicLive").addEventListener("click", async () => {
+    const btn = document.getElementById("btnMicLive");
+    if (micStream) {
+      clearInterval(micTimer);
+      micStream.getTracks().forEach((t) => t.stop());
+      micStream = null;
+      btn.textContent = "MIC LIVE";
+      return;
+    }
+    try {
+      micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const actx = new (window.AudioContext || window.webkitAudioContext)();
+      const src = actx.createMediaStreamSource(micStream);
+      const analyser = actx.createAnalyser();
+      analyser.fftSize = 2048;
+      src.connect(analyser);
+      const freqData = new Uint8Array(analyser.frequencyBinCount);
+      const binHz = actx.sampleRate / analyser.fftSize;
+      btn.textContent = "STOP MIC";
+
+      micTimer = setInterval(() => {
+        analyser.getByteFrequencyData(freqData);
+        const minBin = Math.max(1, Math.floor(65 / binHz));
+        const maxBin = Math.min(freqData.length - 1, Math.ceil(420 / binHz));
+        let peakBin = minBin;
+        let peakVal = 1;
+        for (let i = minBin; i <= maxBin; i++) {
+          if (freqData[i] > peakVal) {
+            peakVal = freqData[i];
+            peakBin = i;
+          }
+        }
+        const bpf = peakBin * binHz;
+        const h2 = freqData[Math.min(freqData.length - 1, peakBin * 2)] / Math.max(peakVal, 1);
+        const h3 = freqData[Math.min(freqData.length - 1, peakBin * 3)] / Math.max(peakVal, 1);
+        let num = 0;
+        let den = 1e-6;
+        for (let i = 1; i < Math.min(freqData.length, 250); i++) {
+          num += i * binHz * freqData[i];
+          den += freqData[i];
+        }
+        const centroid = num / den;
+        if (peakVal > 28) {
+          apiPost("/api/acoustic/classify", {
+            features: {
+              bpf_hz: Number(bpf.toFixed(1)),
+              h2_ratio: Number(Math.min(1, h2).toFixed(2)),
+              h3_ratio: Number(Math.min(1, h3).toFixed(2)),
+              spectral_centroid_hz: Number(centroid.toFixed(1)),
+              spectral_flatness: 0.18,
+              rf_band_mhz: 0.0,
+              rf_bandwidth_mhz: 0.0,
+            },
+          });
+        }
+      }, 450);
+    } catch (err) {
+      document.getElementById("lblAcousticPred").textContent = "Mic permission denied or unavailable";
+    }
   });
 
   // Zoom controls (+ / - / 1:1 / Mouse Wheel)
@@ -1037,6 +1116,43 @@
       ctx.restore();
     }
 
+    // Wireless Acoustic + RF Sensor Nodes & DOA Triangulation Rays
+    if (state.acoustic && state.acoustic.nodes && state.acoustic.nodes.length > 0) {
+      for (const n of state.acoustic.nodes) {
+        const np = worldToScreen(n.x, n.y);
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(np.x, np.y, n.range_m * scale, 0, Math.PI * 2);
+        ctx.strokeStyle = n.detecting ? "rgba(63, 185, 80, 0.22)" : "rgba(148, 163, 184, 0.12)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        if (n.detecting && n.bearing_deg !== null && n.bearing_deg !== undefined) {
+          const rad = (n.bearing_deg * Math.PI) / 180;
+          const ep = worldToScreen(n.x + Math.cos(rad) * n.range_m, n.y + Math.sin(rad) * n.range_m);
+          ctx.setLineDash([4, 3]);
+          ctx.strokeStyle = "rgba(63, 185, 80, 0.65)";
+          ctx.lineWidth = 1.3;
+          ctx.beginPath();
+          ctx.moveTo(np.x, np.y);
+          ctx.lineTo(ep.x, ep.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        ctx.fillStyle = n.detecting ? "#3fb950" : "#64748b";
+        ctx.strokeStyle = "#0e1114";
+        ctx.lineWidth = 1.2;
+        ctx.fillRect(np.x - 4, np.y - 4, 8, 8);
+        ctx.strokeRect(np.x - 4, np.y - 4, 8, 8);
+        ctx.fillStyle = "#9fb0c4";
+        ctx.font = "700 9px Consolas, monospace";
+        ctx.textAlign = "center";
+        ctx.fillText(n.node_id, np.x, np.y - 8);
+        ctx.restore();
+      }
+    }
+
     // External Radar / Sensor Tracks
     if (state.radar_tracks && state.radar_tracks.length > 0) {
       for (const trk of state.radar_tracks) {
@@ -1261,6 +1377,56 @@
 
     if (state.wind_vector) {
       drawWindCompass(w, state.wind_vector);
+    }
+  }
+
+  let lastProfKey = "";
+  function syncAcousticUI(snap) {
+    const ac = snap.acoustic;
+    if (!ac) return;
+    const badge = document.getElementById("acousticBadge");
+    if (badge) {
+      badge.className = ac.enabled ? "tag status-taking_off" : "tag tag-off";
+      badge.textContent = ac.enabled ? `${ac.nodes.length} NODES` : "OFF";
+    }
+    const chkAL = document.getElementById("chkAutoLearn");
+    if (chkAL) chkAL.checked = ac.auto_learn;
+
+    const det = ac.latest_detection;
+    const lbl = document.getElementById("lblAcousticPred");
+    const cFft = document.getElementById("chartFft");
+    if (det && lbl && cFft) {
+      const rfStr = det.rf_silent ? "RF:SILENT/FIBER" : `RF:${det.features.rf_band_mhz.toFixed(0)}MHz`;
+      lbl.textContent = `${det.label} (${(det.confidence * 100).toFixed(0)}%) | BPF ${det.features.bpf_hz.toFixed(0)}Hz | ${rfStr}`;
+      const fctx = cFft.getContext("2d");
+      const fw = cFft.width;
+      const fh = cFft.height;
+      fctx.clearRect(0, 0, fw, fh);
+      const bins = det.spectrum_bins || [];
+      const bw = fw / Math.max(bins.length, 1);
+      bins.forEach((v, i) => {
+        const bh = v * (fh - 10);
+        fctx.fillStyle = det.rf_silent ? "#56d4e8" : "#3fb950";
+        fctx.fillRect(i * bw, fh - bh, Math.max(1, bw - 1), bh);
+      });
+    }
+
+    const profEl = document.getElementById("profileList");
+    if (profEl && ac.profiles) {
+      const pKey = ac.profiles.map((p) => `${p.label}:${p.samples}`).join("|");
+      if (pKey !== lastProfKey) {
+        lastProfKey = pKey;
+        profEl.innerHTML = ac.profiles
+          .map(
+            (p) => `
+            <div class="roster-item">
+              <div class="roster-id">${p.label}${p.custom ? ' <span class="tag status-leader">LEARNED</span>' : ""}</div>
+              <div class="roster-sub">${p.bpf_hz}Hz · ${p.rf_band_mhz === 0 ? "SILENT" : p.rf_band_mhz + "M"} · n=${p.samples}</div>
+            </div>
+          `
+          )
+          .join("");
+      }
     }
   }
 

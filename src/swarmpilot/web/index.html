@@ -248,7 +248,29 @@
             <input type="checkbox" id="chkRadarAutoTrack" checked />
             <span>Auto-lock detected targets</span>
           </label>
-          <div class="roster-list" id="radarList" style="max-height:190px; margin-top:8px;"></div>
+          <div class="roster-list" id="radarList" style="max-height:130px; margin-top:8px;"></div>
+        </section>
+
+        <section class="block">
+          <div class="block-head">
+            <span>ACOUSTIC + RF AI DETECTOR</span>
+            <span class="tag tag-off" id="acousticBadge">OFF</span>
+          </div>
+          <div class="inline-row">
+            <button class="mini-btn mini-accent" id="btnAcousticSim" style="flex:1">SIM NODES</button>
+            <button class="mini-btn mini-ok" id="btnMicLive" style="flex:1">MIC LIVE</button>
+          </div>
+          <canvas id="chartFft" class="telem-chart" width="290" height="78" style="height:78px; margin-top:7px;"></canvas>
+          <div class="roster-sub" id="lblAcousticPred" style="margin-top:5px;">No acoustic signature captured</div>
+          <div class="inline-row" style="margin-top:6px;">
+            <input type="text" id="inpLearnLabel" class="ctrl-input" placeholder="e.g. custom_fpv_v2" />
+            <button class="mini-btn mini-amber" id="btnLearnSig">LEARN</button>
+          </div>
+          <label class="check-row">
+            <input type="checkbox" id="chkAutoLearn" />
+            <span>Auto-learn unrecognized signatures</span>
+          </label>
+          <div class="roster-list" id="profileList" style="max-height:110px; margin-top:6px;"></div>
         </section>
 
         <section class="block">

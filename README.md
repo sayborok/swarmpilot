@@ -104,6 +104,7 @@ python -m swarmpilot --backend udp --udp-port 14600
 
 ## Documentation (4 Languages)
 
+- **Complete User Guide (All Features + Acoustic/RF AI):** [English](docs/USER_GUIDE.md) | [Türkçe](docs/USER_GUIDE.tr.md) | [Русский](docs/USER_GUIDE.ru.md) | [Español](docs/USER_GUIDE.es.md)
 - **ArduPilot / PX4 SITL & Real Flight Guide:** [English](docs/SITL_GUIDE.md) | [Türkçe](docs/SITL_GUIDE.tr.md) | [Русский](docs/SITL_GUIDE.ru.md) | [Español](docs/SITL_GUIDE.es.md)
 - **Universal Drone & External Radar Protocols:** [English](docs/UNIVERSAL_ADAPTERS.md) | [Türkçe](docs/UNIVERSAL_ADAPTERS.tr.md) | [Русский](docs/UNIVERSAL_ADAPTERS.ru.md) | [Español](docs/UNIVERSAL_ADAPTERS.es.md)
 

@@ -14,7 +14,14 @@ from pydantic import BaseModel
 
 from swarmpilot.backends.base import FleetBackend
 from swarmpilot.backends.simulator import SimFleetBackend
-from swarmpilot.models import GeoOrigin, RadarTrack, SearchZone, SwarmConfig
+from swarmpilot.models import (
+    AcousticFeatures,
+    AcousticNode,
+    GeoOrigin,
+    RadarTrack,
+    SearchZone,
+    SwarmConfig,
+)
 from swarmpilot.runtime import SwarmRuntime
 
 WEB_DIR = Path(__file__).parent / "web"
@@ -79,6 +86,17 @@ class ArenaPresetRequest(BaseModel):
 
 class ZoneRequest(SearchZone):
     append: bool = False
+
+
+class AcousticClassifyRequest(BaseModel):
+    features: AcousticFeatures
+    node_id: Optional[str] = None
+    bearing_deg: Optional[float] = None
+
+
+class AcousticLearnRequest(BaseModel):
+    label: str
+    features: Optional[AcousticFeatures] = None
 
 
 def create_app(
@@ -211,6 +229,33 @@ def create_app(
     async def clear_radar_tracks():
         runtime.clear_radar_tracks()
         return {"cleared": True}
+
+    @app.post("/api/acoustic/sim")
+    async def toggle_acoustic_sim():
+        return {"enabled": runtime.toggle_acoustic_sim()}
+
+    @app.post("/api/acoustic/nodes")
+    async def upsert_acoustic_node(node: AcousticNode):
+        return runtime.acoustic.upsert_node(node)
+
+    @app.post("/api/acoustic/classify")
+    async def classify_acoustic(req: AcousticClassifyRequest):
+        return runtime.classify_acoustic(
+            features=req.features,
+            node_id=req.node_id,
+            bearing_deg=req.bearing_deg,
+        )
+
+    @app.post("/api/acoustic/learn")
+    async def learn_acoustic(req: AcousticLearnRequest):
+        prof = runtime.learn_drone_signature(label=req.label, features=req.features)
+        if prof is None:
+            raise HTTPException(status_code=400, detail="No acoustic signature available to learn")
+        return prof
+
+    @app.post("/api/acoustic/autolearn")
+    async def set_acoustic_autolearn(req: RadarAutoTrackRequest):
+        return {"auto_learn": runtime.set_acoustic_auto_learn(req.enabled)}
 
     @app.websocket("/ws/radar")
     async def ws_radar_ingest(ws: WebSocket):

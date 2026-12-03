@@ -8,6 +8,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from swarmpilot.backends.base import FleetBackend
 from swarmpilot.models import (
+    AcousticDetectionResult,
+    AcousticFeatures,
+    AcousticNode,
+    DroneProfileSummary,
     GeoOrigin,
     MissionMode,
     Obstacle,
@@ -21,6 +25,7 @@ from swarmpilot.models import (
     WorldSnapshot,
 )
 from swarmpilot.recorder import FlightRecorder
+from swarmpilot.sensors.acoustic_rf import AcousticRFFusionEngine
 from swarmpilot.sensors.radar_link import RadarUDPLink
 from swarmpilot.swarm.engine import SwarmGuidanceEngine
 from swarmpilot.swarm.shapes import RECOMMENDED_SHAPE_COUNTS
@@ -51,6 +56,7 @@ class SwarmRuntime:
         self.obstacles: List[Obstacle] = self._default_obstacles()
         self.custom_shape_points: List[Tuple[float, float]] = []
         self.radar_link = RadarUDPLink()
+        self.acoustic = AcousticRFFusionEngine()
         self.radar_tracks: Dict[str, RadarTrack] = {}
         self._selected_track_id: Optional[str] = None
         self._sim_radar_enabled: bool = False
@@ -122,6 +128,20 @@ class SwarmRuntime:
                 if is_new:
                     self.engine._log_event(
                         f"DETECTED: {trk.track_id} ({trk.classification}) via {trk.source}"
+                    )
+                    if self._radar_auto_track and self._selected_track_id is None:
+                        self.select_radar_track(trk.track_id)
+
+        # Step simulated wireless Acoustic+RF triangulation nodes
+        if self.acoustic.enabled and not self.config.paused:
+            ac_tracks = self.acoustic.step_sim(dt)
+            for trk in ac_tracks:
+                is_new = trk.track_id not in self.radar_tracks
+                trk.selected = trk.track_id == self._selected_track_id
+                self.radar_tracks[trk.track_id] = trk
+                if is_new:
+                    self.engine._log_event(
+                        f"ACOUSTIC+RF: Triangulated {trk.track_id} -> {trk.classification}"
                     )
                     if self._radar_auto_track and self._selected_track_id is None:
                         self.select_radar_track(trk.track_id)
@@ -214,6 +234,7 @@ class SwarmRuntime:
                 packets_rx=self.radar_link.packets_rx,
             ),
             radar_tracks=list(self.radar_tracks.values()),
+            acoustic=self.acoustic.get_state(),
             custom_shape_points=list(self.custom_shape_points),
             wind_vector=wind,
             comm_links=comm_links,
@@ -491,6 +512,50 @@ class SwarmRuntime:
     def reset_coverage(self) -> None:
         self.engine.reset_coverage()
 
+    def toggle_acoustic_sim(self) -> bool:
+        if self.acoustic.enabled:
+            self.acoustic.disable()
+            for tid in [k for k, v in self.radar_tracks.items() if v.source == "acoustic_rf"]:
+                self.radar_tracks.pop(tid, None)
+            self.engine._log_event("ACOUSTIC+RF: Sensor array disabled")
+        else:
+            self.acoustic.enable_sim_network()
+            self.engine._log_event("ACOUSTIC+RF: 4 wireless mic+RF nodes active (triangulation + AI)")
+        return self.acoustic.enabled
+
+    def classify_acoustic(
+        self,
+        features: AcousticFeatures,
+        node_id: Optional[str] = None,
+        bearing_deg: Optional[float] = None,
+    ) -> AcousticDetectionResult:
+        res = self.acoustic.classify_and_record(features, node_id=node_id, bearing_deg=bearing_deg)
+        if res.is_novel:
+            self.engine._log_event(
+                f"AI NOVELTY: Unrecognized signature -> {res.label} (BPF {features.bpf_hz:.0f}Hz)"
+            )
+        return res
+
+    def learn_drone_signature(
+        self,
+        label: str,
+        features: Optional[AcousticFeatures] = None,
+    ) -> Optional[DroneProfileSummary]:
+        feat = features
+        if feat is None and self.acoustic.latest_detection is not None:
+            feat = self.acoustic.latest_detection.features
+        if feat is None:
+            return None
+        prof = self.acoustic.classifier.learn(label, feat)
+        self.engine._log_event(
+            f"AI LEARNED: '{prof.label}' updated (samples={prof.samples}, BPF={prof.bpf_hz:.0f}Hz)"
+        )
+        return prof
+
+    def set_acoustic_auto_learn(self, enabled: bool) -> bool:
+        self.acoustic.auto_learn = enabled
+        return enabled
+
     def reset(self) -> None:
         self._sim_time = 0.0
         self._target_phase = 0.0
@@ -500,6 +565,7 @@ class SwarmRuntime:
         self.radar_tracks.clear()
         self._selected_track_id = None
         self._sim_radar_enabled = False
+        self.acoustic.disable()
         self.engine.reset_state()
         self.obstacles = self._default_obstacles()
         self.waypoint = Vec3(x=0.0, y=0.0, z=self.config.base_altitude)

@@ -230,6 +230,52 @@ class RadarStatus(BaseModel):
     packets_rx: int = 0
 
 
+class AcousticFeatures(BaseModel):
+    bpf_hz: float = 180.0  # Blade Passage Frequency (Hz)
+    h2_ratio: float = 0.65  # 2nd harmonic energy ratio
+    h3_ratio: float = 0.40  # 3rd harmonic energy ratio
+    spectral_centroid_hz: float = 650.0
+    spectral_flatness: float = 0.18  # Low = tonal drone, High = wind/noise
+    rf_band_mhz: float = 0.0  # 0 = RF-silent/fiber, 433, 915, 2400, 5800
+    rf_bandwidth_mhz: float = 0.0
+
+
+class DroneProfileSummary(BaseModel):
+    label: str
+    samples: int
+    bpf_hz: float
+    rf_band_mhz: float
+    custom: bool = False
+
+
+class AcousticNode(BaseModel):
+    node_id: str
+    x: float
+    y: float
+    range_m: float = 180.0
+    detecting: bool = False
+    bearing_deg: Optional[float] = None
+    last_label: Optional[str] = None
+    last_confidence: float = 0.0
+
+
+class AcousticDetectionResult(BaseModel):
+    label: str
+    confidence: float
+    is_novel: bool = False
+    rf_silent: bool = False
+    features: AcousticFeatures
+    spectrum_bins: List[float] = Field(default_factory=list)
+
+
+class AcousticSystemState(BaseModel):
+    enabled: bool = False
+    auto_learn: bool = False
+    nodes: List[AcousticNode] = Field(default_factory=list)
+    latest_detection: Optional[AcousticDetectionResult] = None
+    profiles: List[DroneProfileSummary] = Field(default_factory=list)
+
+
 class WorldSnapshot(BaseModel):
     backend: str
     origin: GeoOrigin = Field(default_factory=GeoOrigin)
@@ -245,6 +291,7 @@ class WorldSnapshot(BaseModel):
     recorder: RecorderStatus = Field(default_factory=RecorderStatus)
     radar_status: RadarStatus = Field(default_factory=RadarStatus)
     radar_tracks: List[RadarTrack] = Field(default_factory=list)
+    acoustic: AcousticSystemState = Field(default_factory=AcousticSystemState)
     custom_shape_points: List[Tuple[float, float]] = Field(default_factory=list)
     wind_vector: Vec3 = Field(default_factory=lambda: Vec3(x=0.0, y=0.0, z=0.0))
     comm_links: List[List[str]] = Field(default_factory=list)
